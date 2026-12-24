@@ -19,6 +19,8 @@ import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.ui.ClientToolbar;
 import net.runelite.client.ui.NavigationButton;
+import net.runelite.client.util.ImageUtil;
+import net.runelite.client.util.Text;
 import java.awt.image.BufferedImage;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -32,7 +34,8 @@ import java.util.regex.Pattern;
 public class ProgressScapePlugin extends Plugin
 {
 	private static final Pattern KC_PATTERN =
-			Pattern.compile("Your (.+) kill count is: (\\d+)\\.");
+			// e.g. "Your Zulrah kill count is: 1,234." / "Your completed Chambers of Xeric count is: 5."
+			Pattern.compile("Your (?:completed |subdued )?(.+?) (?:kill |chest |harvest |completion )?count is: ([\\d,]+)\\.?");
 
 	// ── Collection log full-scan trick ──────────────────────────────────
 	// Borrowed from the (open-source) WikiSync plugin: the game only ever
@@ -77,7 +80,8 @@ public class ProgressScapePlugin extends Plugin
 	protected void startUp() throws Exception
 	{
 		panel = new ProgressScapePanel(this);
-		BufferedImage icon = new BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB);
+		// Sidebar icon: src/main/resources/com/whippahh/progressscape/panel_icon.png
+		final BufferedImage icon = ImageUtil.loadImageResource(ProgressScapePlugin.class, "panel_icon.png");
 		navButton = NavigationButton.builder()
 				.tooltip("ProgressScape")
 				.icon(icon)
@@ -165,19 +169,20 @@ public class ProgressScapePlugin extends Plugin
 		int itemId = (Integer) args[1];
 		ItemComposition comp = client.getItemDefinition(itemId);
 		if (comp == null) return;
-		syncService.recordCollectionLogItem(comp.getName());
+		syncService.recordCollectionLogItem(itemId, comp.getName());
 	}
 
 	@Subscribe
 	public void onChatMessage(ChatMessage event)
 	{
 		if (event.getType() != ChatMessageType.GAMEMESSAGE) return;
-		String message = event.getMessage();
+		// The number is wrapped in colour tags in the raw message, so strip those first
+		String message = Text.removeTags(event.getMessage());
 		Matcher matcher = KC_PATTERN.matcher(message);
 		if (matcher.matches())
 		{
 			String bossName = matcher.group(1);
-			int kc = Integer.parseInt(matcher.group(2));
+			int kc = Integer.parseInt(matcher.group(2).replace(",", ""));
 			syncService.updateBossKC(bossName, kc);
 			log.debug("KC captured: {} = {}", bossName, kc);
 		}
@@ -235,6 +240,13 @@ public class ProgressScapePlugin extends Plugin
 		if (local == null) return;
 		String username = local.getName();
 		if (username == null || username.isEmpty()) return;
+		// New accounts on Tutorial Island are called "#Player123" until they pick a
+		// display name. OSRS names can't contain '#', so these are never real players.
+		if (username.startsWith("#"))
+		{
+			panel.setStatus("Waiting for a display name");
+			return;
+		}
 		panel.setStatus("Syncing...");
 		syncService.sync(username, includeCollectionLog, client, panel);
 	}

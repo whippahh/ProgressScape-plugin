@@ -8,6 +8,7 @@ import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.Client;
 import net.runelite.api.Quest;
 import net.runelite.api.QuestState;
+import net.runelite.api.Skill;
 import net.runelite.api.Varbits;
 import net.runelite.api.gameval.VarPlayerID;
 import okhttp3.MediaType;
@@ -35,7 +36,9 @@ public class SyncService
     private static final String SUPABASE_URL = "https://hbfnvijfjboxhamjmlhm.supabase.co";
     private static final String SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImhiZm52aWpmamJveGhhbWptbGhtIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzM0NjcwNDYsImV4cCI6MjA4OTA0MzA0Nn0.wg9Ho_rZBXqH7ulFkT4p1pAamC5bpBDTRXI75_rCPAY";
 
-    private static final int ACCOUNT_TYPE_VARPLAYER = 1777;
+    // Account type is VARBIT 1777 (RuneLite's Varbits.ACCOUNT_TYPE), not VarPlayer 1777.
+    // Reading the VarPlayer always returned 0, so every account synced as NORMAL.
+    private static final int ACCOUNT_TYPE_VARBIT = 1777;
 
     // ── Combat Achievements ─────────────────────────────────────────────
     // Completion is stored as one bit per task across 20 sequential
@@ -89,6 +92,9 @@ public class SyncService
     // the search-all burst triggered by the Sync button). Never cleared, so
     // it only grows across the client session — repeated syncs accumulate.
     private final Set<String> collectionLogObtained = ConcurrentHashMap.newKeySet();
+    // Item ids of the same captures. Several log slots share one in-game name (all the
+    // chompy bird hats, ancient pages, decorative armour...), so the site needs the id.
+    private final Set<Integer> collectionLogIds = ConcurrentHashMap.newKeySet();
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
 
@@ -114,13 +120,16 @@ public class SyncService
     public void clearCollectionLog()
     {
         collectionLogObtained.clear();
+        collectionLogIds.clear();
     }
 
-    public void recordCollectionLogItem(String rawName)
+    public void recordCollectionLogItem(int itemId, String rawName)
     {
         if (rawName == null || rawName.isEmpty()) return;
-        String clean = rawName.replaceAll("<[^>]+>", "").trim();
+        // On free-to-play worlds the client adds " (Members)" to members item names
+        String clean = rawName.replaceAll("<[^>]+>", "").replaceAll(" \\(Members\\)$", "").trim();
         if (clean.isEmpty()) return;
+        collectionLogIds.add(itemId);
         if (collectionLogObtained.add(clean))
         {
             log.debug("Collection log item captured: {}", clean);
@@ -161,9 +170,15 @@ public class SyncService
             }
             collectionLog = new JsonObject();
             collectionLog.add("All", obtained);
+            JsonArray ids = new JsonArray();
+            for (Integer id : collectionLogIds)
+            {
+                ids.add(id);
+            }
+            collectionLog.add("ids", ids);
         }
 
-        int accountTypeId = client.getVarpValue(ACCOUNT_TYPE_VARPLAYER);
+        int accountTypeId = client.getVarbitValue(ACCOUNT_TYPE_VARBIT);
         String accountType = accountTypeFromId(accountTypeId);
 
         JsonObject payload = new JsonObject();
@@ -172,6 +187,20 @@ public class SyncService
         payload.add("quests", quests);
         payload.add("diaries", diaries);
         payload.add("ca_completed", caCompleted);
+        // Exact XP per skill. The database keeps one snapshot of this per player per day
+        // (player_daily) for the XP-over-time graphs on My Stats.
+        JsonObject xp = new JsonObject();
+        for (Skill skill : Skill.values())
+        {
+            if ("Overall".equals(skill.getName())) continue;
+            xp.addProperty(skill.getName(), client.getSkillExperience(skill));
+        }
+        // Every account has at least level 10 Hitpoints (1,154 xp). Less means the client hasn't
+        // received its stats yet, and zeros must not be saved as this player's XP.
+        if (client.getSkillExperience(Skill.HITPOINTS) >= 1154)
+        {
+            payload.add("xp", xp);
+        }
         // NOTE: "bosses" is intentionally not added here — sendToSupabase
         // adds it after merging a hiscores lookup (a network call, so it
         // belongs on the background thread) with bossKCSnapshot.
@@ -361,7 +390,10 @@ public class SyncService
                 { Varbits.DIARY_FALADOR_EASY,    Varbits.DIARY_FALADOR_MEDIUM,    Varbits.DIARY_FALADOR_HARD,    Varbits.DIARY_FALADOR_ELITE },
                 { Varbits.DIARY_FREMENNIK_EASY,  Varbits.DIARY_FREMENNIK_MEDIUM,  Varbits.DIARY_FREMENNIK_HARD,  Varbits.DIARY_FREMENNIK_ELITE },
                 { Varbits.DIARY_KANDARIN_EASY,   Varbits.DIARY_KANDARIN_MEDIUM,   Varbits.DIARY_KANDARIN_HARD,   Varbits.DIARY_KANDARIN_ELITE },
-                { Varbits.DIARY_KARAMJA_EASY,    Varbits.DIARY_KARAMJA_MEDIUM,    Varbits.DIARY_KARAMJA_HARD,    Varbits.DIARY_KARAMJA_ELITE },
+                // Karamja Easy/Medium/Hard predate the other diaries: Varbits.DIARY_KARAMJA_* is not 1 when
+                // they are done (every player with Karamja Elite synced as false for all three).
+                // These are the ids WikiSync uses, which are.
+                { 3577, 3598, 3610, Varbits.DIARY_KARAMJA_ELITE },
                 { Varbits.DIARY_KOUREND_EASY,    Varbits.DIARY_KOUREND_MEDIUM,    Varbits.DIARY_KOUREND_HARD,    Varbits.DIARY_KOUREND_ELITE },
                 { Varbits.DIARY_LUMBRIDGE_EASY,  Varbits.DIARY_LUMBRIDGE_MEDIUM,  Varbits.DIARY_LUMBRIDGE_HARD,  Varbits.DIARY_LUMBRIDGE_ELITE },
                 { Varbits.DIARY_MORYTANIA_EASY,  Varbits.DIARY_MORYTANIA_MEDIUM,  Varbits.DIARY_MORYTANIA_HARD,  Varbits.DIARY_MORYTANIA_ELITE },
@@ -379,10 +411,18 @@ public class SyncService
         for (int i = 0; i < diaryNames.length; i++)
         {
             JsonObject tiers = new JsonObject();
-            tiers.addProperty("easy",   client.getVarbitValue(diaryVarbits[i][0]) == 1);
-            tiers.addProperty("medium", client.getVarbitValue(diaryVarbits[i][1]) == 1);
-            tiers.addProperty("hard",   client.getVarbitValue(diaryVarbits[i][2]) == 1);
-            tiers.addProperty("elite",  client.getVarbitValue(diaryVarbits[i][3]) == 1);
+            // Per-task progress: one '1'/'0' per task, in OSRS Wiki task order.
+            // Older site code only reads easy/medium/hard/elite, so this extra key is safe.
+            JsonObject tasks = new JsonObject();
+            for (int t = 0; t < DiaryTasks.TIERS.length; t++)
+            {
+                String bits = DiaryTasks.tierBits(client, i, t);
+                tasks.addProperty(DiaryTasks.TIERS[t], bits);
+                // Done when the game says so, or when every task in the tier is done
+                tiers.addProperty(DiaryTasks.TIERS[t],
+                        client.getVarbitValue(diaryVarbits[i][t]) == 1 || bits.indexOf('0') < 0);
+            }
+            tiers.add("tasks", tasks);
             diaries.add(diaryNames[i], tiers);
         }
 
@@ -393,10 +433,13 @@ public class SyncService
     {
         switch (id)
         {
+            // Values per RuneLite's Varbits.ACCOUNT_TYPE docs (note 2 = ultimate, 3 = hardcore)
             case 1:  return "IRONMAN";
-            case 2:  return "HARDCORE_IRONMAN";
-            case 3:  return "ULTIMATE_IRONMAN";
+            case 2:  return "ULTIMATE_IRONMAN";
+            case 3:  return "HARDCORE_IRONMAN";
             case 4:  return "GROUP_IRONMAN";
+            case 5:  return "HARDCORE_GROUP_IRONMAN";
+            case 6:  return "UNRANKED_GROUP_IRONMAN";
             default: return "NORMAL";
         }
     }

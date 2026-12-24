@@ -20,11 +20,15 @@ A RuneLite plugin that syncs your OSRS progression data to [ProgressScape](https
 This plugin collects and syncs to a remote server:
 - Your OSRS username and account type
 - Quest completion status
-- Achievement Diary completion (Easy/Medium/Hard/Elite)
+- Achievement Diary completion (Easy/Medium/Hard/Elite) and which diary tasks are done
+- Combat Achievement tasks completed
+- Skill XP
 - Boss kill counts (from in-game chat messages)
 - Collection log obtained items (manual sync only)
 
-No bank contents, GE history, or other player data is ever collected.
+The site keeps a daily history of this progress so you can see it over time.
+
+No bank contents, GE history, or data from other players is ever collected.
 
 See the full [Privacy Policy](https://whippahh.github.io/ProgressScape/privacy.html) for details.
 
