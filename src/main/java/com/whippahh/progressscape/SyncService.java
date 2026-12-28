@@ -21,7 +21,6 @@ import javax.inject.Inject;
 import javax.inject.Singleton;
 import java.io.IOException;
 import java.net.URLEncoder;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -74,9 +73,7 @@ public class SyncService
             VarPlayerID.CA_TASK_COMPLETED_18, VarPlayerID.CA_TASK_COMPLETED_19,
     };
 
-    // Same public endpoint RuneLite's own Hiscore panel queries. Gives full
-    // lifetime KC for every ranked boss in one request — no session/chat
-    // message limitation like the old bossKCs-only approach had.
+    // Same public endpoint RuneLite's own Hiscore panel queries.
     private static final String HISCORE_URL = "https://secure.runescape.com/m=hiscore_oldschool/index_lite.json";
 
     @Inject
@@ -84,8 +81,6 @@ public class SyncService
 
     @Inject
     private Gson gson;
-
-    private final Map<String, Integer> bossKCs = new HashMap<>();
 
     // Populated by ProgressScapePlugin's clientscript-4100 listener as
     // collection log item slots get built (whether from natural browsing or
@@ -104,17 +99,6 @@ public class SyncService
     // churn and the autovacuum to clean it up, for nothing. Most syncs send
     // byte-identical data, so comparing first skips the write entirely.
     private String lastPlayersPayload = null;
-
-    public void updateBossKC(String bossName, int kc)
-    {
-        bossKCs.put(bossName, kc);
-        log.debug("KC updated: {} = {}", bossName, kc);
-    }
-
-    public void clearKCs()
-    {
-        bossKCs.clear();
-    }
 
     /** Called on logout — captured items belong to the account that was logged in. */
     public void clearCollectionLog()
@@ -150,10 +134,8 @@ public class SyncService
 
         JsonArray caCompleted = buildCombatAchievements(client);
 
-        // Snapshot of this-session live chat captures. The full boss list is
-        // actually built on the background thread in sendToSupabase(), merged
-        // with a hiscores lookup — see the comment there for why.
-        Map<String, Integer> bossKCSnapshot = new HashMap<>(bossKCs);
+        // The hiscores are added on the background thread in sendToSupabase()
+        Map<String, Integer> gameKills = BossKills.read(client);
 
         JsonObject collectionLog = null;
         if (includeCollectionLog)
@@ -203,29 +185,41 @@ public class SyncService
         }
         // NOTE: "bosses" is intentionally not added here — sendToSupabase
         // adds it after merging a hiscores lookup (a network call, so it
-        // belongs on the background thread) with bossKCSnapshot.
+        // belongs on the background thread) with gameKills.
 
         final JsonObject finalCL = collectionLog;
-        executor.submit(() -> sendToSupabase(payload, finalCL, bossKCSnapshot, panel));
+        executor.submit(() -> sendToSupabase(payload, finalCL, gameKills, panel));
     }
 
     private void sendToSupabase(JsonObject payload, JsonObject collectionLog,
-                                Map<String, Integer> bossKCSnapshot, ProgressScapePanel panel)
+                                Map<String, Integer> gameKills, ProgressScapePanel panel)
     {
         try
         {
             String username = payload.get("username").getAsString();
 
-            // Hiscores gives full lifetime KC for every ranked boss — the
-            // same public endpoint RuneLite's own Hiscore panel uses. Live
-            // in-session chat captures are merged on top since they can be
-            // fresher than hiscores, which lags behind by several minutes.
+            // The hiscores add what the game doesn't give us (clues, Doom of
+            // Mokhaiotl), but lag behind and leave out unranked players. Kill
+            // counts only go up, so the highest number for each boss is right.
+            // If the lookup fails, "bosses" is left out so the database keeps
+            // what it already has instead of losing those extras.
             JsonObject bosses = fetchHiscoreBosses(username);
-            for (Map.Entry<String, Integer> entry : bossKCSnapshot.entrySet())
+            if (bosses != null)
             {
-                bosses.addProperty(entry.getKey(), entry.getValue());
+                for (Map.Entry<String, Integer> entry : gameKills.entrySet())
+                {
+                    JsonElement ranked = bosses.get(entry.getKey());
+                    if (ranked == null || ranked.getAsInt() < entry.getValue())
+                    {
+                        log.debug("KC {}: game {}, hiscores {}", entry.getKey(), entry.getValue(), ranked);
+                        bosses.addProperty(entry.getKey(), entry.getValue());
+                    }
+                }
+                if (bosses.size() > 0)
+                {
+                    payload.add("bosses", bosses);
+                }
             }
-            payload.add("bosses", bosses);
 
             String payloadJson = gson.toJson(payload);
             boolean playersUnchanged = payloadJson.equals(lastPlayersPayload);
@@ -308,6 +302,8 @@ public class SyncService
      * bosses and raids, but also clue scrolls, minigames, league points etc.
      * — we don't filter those out here; the website only acts on names it
      * recognizes as bosses, so any extra non-boss entries are harmless.
+     * Returns null when the lookup didn't work. A 404 is a real answer: the
+     * player isn't on the hiscores, so the list is empty.
      */
     private JsonObject fetchHiscoreBosses(String username)
     {
@@ -318,14 +314,18 @@ public class SyncService
             Request request = new Request.Builder().url(url).build();
             try (Response response = httpClient.newCall(request).execute())
             {
+                if (response.code() == 404)
+                {
+                    return bosses;
+                }
                 if (!response.isSuccessful() || response.body() == null)
                 {
                     log.debug("Hiscore lookup failed for {}: {}", username, response.code());
-                    return bosses;
+                    return null;
                 }
                 JsonObject root = gson.fromJson(response.body().string(), JsonObject.class);
                 JsonArray activities = (root != null) ? root.getAsJsonArray("activities") : null;
-                if (activities == null) return bosses;
+                if (activities == null) return null;
 
                 for (JsonElement el : activities)
                 {
@@ -344,6 +344,7 @@ public class SyncService
         catch (Exception e)
         {
             log.warn("Hiscore boss lookup failed for {}", username, e);
+            return null;
         }
         return bosses;
     }

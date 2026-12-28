@@ -4,7 +4,7 @@ A RuneLite plugin that syncs your OSRS progression data to [ProgressScape](https
 
 ## What it does
 
-- Automatically syncs your **quest completion**, **achievement diaries**, and **boss kill counts** on login and logout
+- Automatically syncs your **quest completion**, **achievement diaries**, and **boss kill counts** on login
 - Lets you manually sync your **collection log** with a single button click
 - Powers the lookup feature on the ProgressScape site — no manual data entry needed
 
@@ -23,7 +23,7 @@ This plugin collects and syncs to a remote server:
 - Achievement Diary completion (Easy/Medium/Hard/Elite) and which diary tasks are done
 - Combat Achievement tasks completed
 - Skill XP
-- Boss kill counts (from in-game chat messages)
+- Boss kill counts (the game's own totals, plus the hiscores)
 - Collection log obtained items (manual sync only)
 
 The site keeps a daily history of this progress so you can see it over time.

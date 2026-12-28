@@ -2,13 +2,12 @@ package com.whippahh.progressscape;
 
 import javax.inject.Inject;
 import lombok.extern.slf4j.Slf4j;
-import net.runelite.api.ChatMessageType;
 import net.runelite.api.Client;
 import net.runelite.api.GameState;
 import net.runelite.api.ItemComposition;
 import net.runelite.api.MenuAction;
 import net.runelite.api.Player;
-import net.runelite.api.events.ChatMessage;
+import net.runelite.api.WorldType;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.GameTick;
 import net.runelite.api.events.ScriptPreFired;
@@ -20,10 +19,10 @@ import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.ui.ClientToolbar;
 import net.runelite.client.ui.NavigationButton;
 import net.runelite.client.util.ImageUtil;
-import net.runelite.client.util.Text;
 import java.awt.image.BufferedImage;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.util.Collections;
+import java.util.EnumSet;
+import java.util.Set;
 
 @Slf4j
 @PluginDescriptor(
@@ -33,9 +32,10 @@ import java.util.regex.Pattern;
 )
 public class ProgressScapePlugin extends Plugin
 {
-	private static final Pattern KC_PATTERN =
-			// e.g. "Your Zulrah kill count is: 1,234." / "Your completed Chambers of Xeric count is: 5."
-			Pattern.compile("Your (?:completed |subdued )?(.+?) (?:kill |chest |harvest |completion )?count is: ([\\d,]+)\\.?");
+	private static final Set<WorldType> TEMPORARY_WORLDS = EnumSet.of(
+			WorldType.SEASONAL, WorldType.DEADMAN, WorldType.TOURNAMENT_WORLD,
+			WorldType.QUEST_SPEEDRUNNING, WorldType.PVP_ARENA,
+			WorldType.BETA_WORLD, WorldType.NOSAVE_MODE);
 
 	// ── Collection log full-scan trick ──────────────────────────────────
 	// Borrowed from the (open-source) WikiSync plugin: the game only ever
@@ -125,7 +125,6 @@ public class ProgressScapePlugin extends Plugin
 			// returns immediately unless the game state is LOGGED_IN, and by
 			// definition it isn't here. It never uploaded anything.
 			syncedThisLogin = false;
-			syncService.clearKCs();
 			// Captured collection log items are per-account. Without this,
 			// hopping to an alt in the same client session uploaded the
 			// previous account's collection log under the alt's name.
@@ -139,7 +138,8 @@ public class ProgressScapePlugin extends Plugin
 		if (pendingLoginSync)
 		{
 			pendingLoginSync = false;
-			syncedThisLogin = true;
+			// Stay ready to sync if they hop from here to a normal world
+			syncedThisLogin = !onTemporaryWorld();
 			syncNow(false);
 		}
 
@@ -163,29 +163,13 @@ public class ProgressScapePlugin extends Plugin
 	@Subscribe
 	public void onScriptPreFired(ScriptPreFired event)
 	{
-		if (event.getScriptId() != COLLECTION_LOG_ITEM_SCRIPT_ID) return;
+		if (event.getScriptId() != COLLECTION_LOG_ITEM_SCRIPT_ID || onTemporaryWorld()) return;
 		Object[] args = event.getScriptEvent().getArguments();
 		if (args == null || args.length < 2 || !(args[1] instanceof Integer)) return;
 		int itemId = (Integer) args[1];
 		ItemComposition comp = client.getItemDefinition(itemId);
 		if (comp == null) return;
 		syncService.recordCollectionLogItem(itemId, comp.getName());
-	}
-
-	@Subscribe
-	public void onChatMessage(ChatMessage event)
-	{
-		if (event.getType() != ChatMessageType.GAMEMESSAGE) return;
-		// The number is wrapped in colour tags in the raw message, so strip those first
-		String message = Text.removeTags(event.getMessage());
-		Matcher matcher = KC_PATTERN.matcher(message);
-		if (matcher.matches())
-		{
-			String bossName = matcher.group(1);
-			int kc = Integer.parseInt(matcher.group(2).replace(",", ""));
-			syncService.updateBossKC(bossName, kc);
-			log.debug("KC captured: {} = {}", bossName, kc);
-		}
 	}
 
 	/**
@@ -229,6 +213,15 @@ public class ProgressScapePlugin extends Plugin
 		collectionLogSyncCountdown = COLLECTION_LOG_SYNC_DELAY_TICKS;
 	}
 
+	/**
+	 * Leagues, Deadman, speedrunning and beta worlds use a separate character with
+	 * the same name, so syncing there would overwrite the player's real progress.
+	 */
+	private boolean onTemporaryWorld()
+	{
+		return !Collections.disjoint(client.getWorldType(), TEMPORARY_WORLDS);
+	}
+
 	public void syncNow(boolean includeCollectionLog)
 	{
 		if (client.getGameState() != GameState.LOGGED_IN)
@@ -245,6 +238,11 @@ public class ProgressScapePlugin extends Plugin
 		if (username.startsWith("#"))
 		{
 			panel.setStatus("Waiting for a display name");
+			return;
+		}
+		if (onTemporaryWorld())
+		{
+			panel.setStatus("Not synced on this type of world");
 			return;
 		}
 		panel.setStatus("Syncing...");
